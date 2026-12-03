@@ -440,7 +440,8 @@ class _OverdueLink extends StatelessWidget {
   }
 }
 
-/// 할 일 화면에서는 누를 때 물결·눌림 효과를 끔 (마우스를 올렸을 때 색만)
+/// 할 일 화면에서는 누를 때 눌림 색도 끔 (마우스를 올렸을 때 색만)
+/// (물결 효과는 앱 전체 테마에서 꺼 둠)
 class _NoPressEffect extends StatelessWidget {
   final Widget child;
   const _NoPressEffect({required this.child});
@@ -449,11 +450,7 @@ class _NoPressEffect extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Theme(
-      data: theme.copyWith(
-        splashFactory: NoSplash.splashFactory,
-        splashColor: Colors.transparent,
-        highlightColor: Colors.transparent,
-      ),
+      data: theme.copyWith(highlightColor: Colors.transparent),
       child: child,
     );
   }

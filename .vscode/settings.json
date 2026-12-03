@@ -1,3 +1,4 @@
 {
-  "cmake.sourceDirectory": "D:/Project/TaskManager_Flutter/linux"
+  "cmake.sourceDirectory": "D:/Project/TaskManager_Flutter/linux",
+  "dart.flutterSdkPath": "C:\\flutter"
 }

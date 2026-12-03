@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'core/config/app_config.dart';
+import 'core/widgets/kept_panels.dart';
 import 'package:flutter/services.dart';
 import 'core/auth/google_account_provider.dart';
 import 'features/mail/widgets/google_login_dialog.dart';
@@ -121,6 +122,8 @@ class TaskManagerApp extends ConsumerWidget {
           seedColor: appSeedColor,
         ).copyWith(primary: settings?.themeColor ?? appSeedColor),
         useMaterial3: true,
+        // 버튼을 눌렀을 때 퍼지는 물결 효과 없음 (화면 전환 중 끊겨 보여서)
+        splashFactory: NoSplash.splashFactory,
         textTheme: TextTheme(
           bodySmall: TextStyle(fontSize: base - 2),
           bodyMedium: TextStyle(fontSize: base),
@@ -139,6 +142,7 @@ class TaskManagerApp extends ConsumerWidget {
         ),
         scaffoldBackgroundColor: darkBackground,
         useMaterial3: true,
+        splashFactory: NoSplash.splashFactory,
         textTheme: TextTheme(
           bodySmall: TextStyle(fontSize: base - 2),
           bodyMedium: TextStyle(fontSize: base),
@@ -168,6 +172,8 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
   bool _isLocked = false;
   final Set<String> _notifiedAlarmKeys = {};
 
+  /// 지도 화면 (지도 이미지 때문에 메모리를 많이 써서 떠나면 버림)
+  static const _mapTabIndex = 3;
 
   /// 메인 화면 좌측 패널에 보여줄 사이드바 콘텐츠 목록입니다.
   static const List<Widget> _sidePanels = [
@@ -188,6 +194,10 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
     SettingsDetailView(),
     TodoView(), // todoTabIndex
   ];
+
+  // 창을 다시 볼 때 빠른 메모 단축키 등록이 빠져 있으면 바로 다시 등록
+  @override
+  void onWindowFocus() => QuickMemoHotKeyService.instance.heal();
 
   @override
   void onWindowClose() async {
@@ -231,10 +241,9 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
   /// 빠른 메모 창 (트레이에 있었으면 저장 후 다시 트레이로)
   bool _quickMemoOpen = false;
 
-  Future<void> _applyQuickMemoHotKey(String? spec) =>
-      QuickMemoHotKeyService.instance.apply(
-        QuickMemoShortcut.parse(spec ?? QuickMemoShortcut.defaultSpec),
-      );
+  Future<void> _applyQuickMemoHotKey(String? spec) => QuickMemoHotKeyService
+      .instance
+      .apply(QuickMemoShortcut.parse(spec ?? QuickMemoShortcut.defaultSpec));
 
   Future<void> _openQuickMemo() async {
     if (_quickMemoOpen || !mounted) return;
@@ -528,13 +537,11 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
           Container(
             width: sidePanelWidth,
             color: Theme.of(context).colorScheme.surfaceContainerLow,
-            child: // 사이드 패널
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: KeyedSubtree(
-                key: ValueKey(ref.watch(navigationProvider)),
-                child: _sidePanels[ref.watch(navigationProvider)],
-              ),
+            // 사이드 패널 (연 화면은 숨겨 두고 다시 씀, 지도는 매번 새로)
+            child: KeptPanels(
+              index: ref.watch(navigationProvider),
+              panels: _sidePanels,
+              dropWhenHidden: const {_mapTabIndex},
             ),
           ),
           Expanded(
@@ -545,12 +552,10 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
                     VerticalDivider(width: 1, color: context.line),
                     // 메인 패널
                     Expanded(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 250),
-                        child: KeyedSubtree(
-                          key: ValueKey(ref.watch(navigationProvider)),
-                          child: _detailPanels[ref.watch(navigationProvider)],
-                        ),
+                      child: KeptPanels(
+                        index: ref.watch(navigationProvider),
+                        panels: _detailPanels,
+                        dropWhenHidden: const {_mapTabIndex},
                       ),
                     ),
                   ],
@@ -772,9 +777,7 @@ class _NavButton extends StatelessWidget {
         ),
       ),
     );
-    return tooltip == null
-        ? button
-        : Tooltip(message: tooltip!, child: button);
+    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 

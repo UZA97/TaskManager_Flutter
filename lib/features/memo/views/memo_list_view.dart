@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:taskmanager/core/theme/app_colors.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/folder.dart';
 import '../models/note.dart';
@@ -10,11 +11,44 @@ import '../data/note_repository.dart';
 import '../data/folder_repository.dart';
 import '../models/tree_drag_data.dart';
 
-class MemoListView extends ConsumerWidget {
+class MemoListView extends ConsumerStatefulWidget {
   const MemoListView({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MemoListView> createState() => _MemoListViewState();
+}
+
+class _MemoListViewState extends ConsumerState<MemoListView> {
+  /// 목록을 누르면 목록이 키 입력을 받음 (Delete로 하이라이트된 항목 삭제)
+  final _treeFocus = FocusNode(debugLabel: 'memo-tree');
+
+  @override
+  void dispose() {
+    _treeFocus.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onTreeKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.delete) {
+      return KeyEventResult.ignored;
+    }
+    final folder = ref.read(selectedFolderProvider);
+    if (folder != null) {
+      _confirmDeleteFolder(context, ref, folder);
+      return KeyEventResult.handled;
+    }
+    final note = ref.read(selectedNoteProvider);
+    if (note != null && ref.read(noteHighlightProvider)) {
+      ref.read(noteListProvider.notifier).deleteNote(note.id!);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ref = this.ref;
     final foldersAsync = ref.watch(folderListProvider);
     final notesAsync = ref.watch(noteListProvider);
 
@@ -36,15 +70,33 @@ class MemoListView extends ConsumerWidget {
 
         // 트리 형태의 폴더/메모 구조를 렌더링합니다.
         Expanded(
-          child: foldersAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('오류: $e')),
-            data: (folders) => notesAsync.when(
-              // 검색어가 바뀌어 다시 읽는 동안에도 이전 목록 유지 (깜빡임·펼침 상태 유지)
-              skipLoadingOnReload: true,
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(child: Text('오류: $e')),
-              data: (notes) => _FolderTree(folders: folders, notes: notes),
+          child: Focus(
+            focusNode: _treeFocus,
+            onKeyEvent: _onTreeKey,
+            child: _TreeFocus(
+              node: _treeFocus,
+              // 항목이 아닌 빈 곳을 누르면 하이라이트를 모두 끔 (새 메모는 최상위에)
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  _treeFocus.requestFocus();
+                  ref.read(selectedFolderProvider.notifier).clear();
+                  ref.read(noteHighlightProvider.notifier).set(false);
+                },
+                child: foldersAsync.when(
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (e, _) => Center(child: Text('오류: $e')),
+                  data: (folders) => notesAsync.when(
+                    // 검색어가 바뀌어 다시 읽는 동안에도 이전 목록 유지 (깜빡임·펼침 상태 유지)
+                    skipLoadingOnReload: true,
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (e, _) => Center(child: Text('오류: $e')),
+                    data: (notes) => _FolderTree(folders: folders, notes: notes),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -131,6 +183,49 @@ class MemoListView extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// 목록의 키 입력 포커스. 항목을 누르면 목록이 포커스를 받아 Delete가 동작함
+class _TreeFocus extends InheritedWidget {
+  const _TreeFocus({required this.node, required super.child});
+
+  final FocusNode node;
+
+  static void request(BuildContext context) => context
+      .getInheritedWidgetOfExactType<_TreeFocus>()
+      ?.node
+      .requestFocus();
+
+  @override
+  bool updateShouldNotify(_TreeFocus oldWidget) => node != oldWidget.node;
+}
+
+/// 폴더 삭제 확인 (하위 폴더도 삭제, 안의 메모는 휴지통으로)
+void _confirmDeleteFolder(BuildContext context, WidgetRef ref, Folder folder) {
+  showDialog(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('폴더 삭제'),
+      content: Text(
+        '"${folder.name}" 폴더와 하위 폴더가 삭제되고, 안의 메모는 휴지통으로 이동합니다. 계속할까요?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('취소'),
+        ),
+        TextButton(
+          autofocus: true,
+          onPressed: () {
+            ref.read(folderListProvider.notifier).deleteFolder(folder.id!);
+            Navigator.pop(context);
+          },
+          style: TextButton.styleFrom(foregroundColor: Colors.red),
+          child: const Text('삭제'),
+        ),
+      ],
+    ),
+  );
 }
 
 // 검색창: 입력이 멈춘 뒤(300ms) 검색어 반영 → 목록은 검색어를 구독해 다시 읽음
@@ -278,12 +373,29 @@ class _FolderTree extends ConsumerWidget {
 
     for (int i = 0; i < allItems.length; i++) {
       final item = allItems[i];
+      final prev = i > 0 ? allItems[i - 1].sortOrder : null;
+      final next = i < allItems.length - 1 ? allItems[i + 1].sortOrder : null;
       if (item.isFolder) {
         normalWidgets.add(
-          _FolderNode(folder: item.folder!, index: index, depth: 0),
+          _FolderNode(
+            key: ValueKey('folder-${item.folder!.id}'),
+            folder: item.folder!,
+            index: index,
+            depth: 0,
+            prevSortOrder: prev,
+            nextSortOrder: next,
+          ),
         );
       } else {
-        normalWidgets.add(_NoteNode(note: item.note!, depth: 0));
+        normalWidgets.add(
+          _NoteNode(
+            key: ValueKey('note-${item.note!.id}'),
+            note: item.note!,
+            depth: 0,
+            prevSortOrder: prev,
+            nextSortOrder: next,
+          ),
+        );
       }
 
       final after = i < allItems.length - 1
@@ -317,6 +429,10 @@ class _FolderTree extends ConsumerWidget {
         ),
         // 일반 트리
         ...normalWidgets,
+        // 아래 빈 곳에 놓으면 최상위 맨 끝으로
+        _RootEndDropTarget(
+          lastSortOrder: allItems.isEmpty ? 0.0 : allItems.last.sortOrder,
+        ),
       ],
     );
   }
@@ -407,11 +523,16 @@ class _FolderNode extends ConsumerStatefulWidget {
   final _TreeIndex index;
   final int depth;
   final bool forceExpanded; // 추가
+  final double? prevSortOrder;
+  final double? nextSortOrder;
   const _FolderNode({
+    super.key,
     required this.folder,
     required this.index,
     required this.depth,
     this.forceExpanded = false,
+    this.prevSortOrder,
+    this.nextSortOrder,
   });
 
   @override
@@ -451,23 +572,18 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 폴더 행
-        DragTarget<TreeDragData>(
-          onWillAcceptWithDetails: (details) {
-            // 자기 자신이나 자손으로는 드롭 불가
-            final repo = ref.read(folderRepositoryProvider);
-            final allFolders = ref.read(folderListProvider).value ?? [];
-            if (!details.data.isFolder) return true; // 메모는 항상 허용
-            final descendants = repo.collectDescendantIds(
-              allFolders,
-              details.data.id,
-            );
-            return !descendants.contains(widget.folder.id);
-          },
-          onAcceptWithDetails: (details) => _onDrop(details.data),
-          builder: (context, candidateData, rejectedData) {
-            final isHovered = candidateData.isNotEmpty;
+        // 폴더 행: 가운데에 놓으면 폴더 안, 위·아래 가장자리면 그 앞·뒤
+        _RowDropTarget(
+          parentId: widget.folder.parentId,
+          sortOrder: widget.folder.sortOrder,
+          prevSortOrder: widget.prevSortOrder,
+          nextSortOrder: widget.nextSortOrder,
+          isFolder: true,
+          id: widget.folder.id!,
+          intoFolderId: widget.folder.id,
+          builder: (isHovered) {
             return Draggable<TreeDragData>(
+              dragAnchorStrategy: pointerDragAnchorStrategy,
               data: TreeDragData(
                 isFolder: true,
                 id: widget.folder.id!,
@@ -544,17 +660,32 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
 
             for (int i = 0; i < allItems.length; i++) {
               final item = allItems[i];
+              final prev = i > 0 ? allItems[i - 1].sortOrder : null;
+              final next = i < allItems.length - 1
+                  ? allItems[i + 1].sortOrder
+                  : null;
               if (item.isFolder) {
                 items.add(
                   _FolderNode(
+                    key: ValueKey('folder-${item.folder!.id}'),
                     folder: item.folder!,
                     index: widget.index,
                     depth: widget.depth + 1,
                     forceExpanded: widget.forceExpanded, // 추가
+                    prevSortOrder: prev,
+                    nextSortOrder: next,
                   ),
                 );
               } else {
-                items.add(_NoteNode(note: item.note!, depth: widget.depth + 1));
+                items.add(
+                  _NoteNode(
+                    key: ValueKey('note-${item.note!.id}'),
+                    note: item.note!,
+                    depth: widget.depth + 1,
+                    prevSortOrder: prev,
+                    nextSortOrder: next,
+                  ),
+                );
               }
 
               final after = i < allItems.length - 1
@@ -586,7 +717,9 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
     required bool isHovered,
   }) {
     return GestureDetector(
+      // 누르면 펼치기/접기, 하이라이트는 이 폴더로 (다시 눌러도 하이라이트 유지)
       onTap: () {
+        _TreeFocus.request(context);
         setState(() => _isExpanded = !_isExpanded);
         ref.read(selectedFolderProvider.notifier).select(widget.folder);
       },
@@ -646,18 +779,6 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
         ),
       ),
     );
-  }
-
-  void _onDrop(TreeDragData data) {
-    if (data.isFolder) {
-      // 폴더 → 폴더 안으로 이동
-      ref
-          .read(folderListProvider.notifier)
-          .moveFolder(data.id, widget.folder.id);
-    } else {
-      // 메모 → 폴더 안으로 이동
-      ref.read(noteListProvider.notifier).moveNote(data.id, widget.folder.id!);
-    }
   }
 
   void _showContextMenu(BuildContext context, Offset position) async {
@@ -796,51 +917,35 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
     );
   }
 
-  void _showDeleteDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('폴더 삭제'),
-        content: Text(
-          '"${widget.folder.name}" 폴더와 하위 폴더가 삭제되고, 안의 메모는 휴지통으로 이동합니다. 계속할까요?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('취소'),
-          ),
-          TextButton(
-            onPressed: () {
-              ref
-                  .read(folderListProvider.notifier)
-                  .deleteFolder(widget.folder.id!);
-              Navigator.pop(context);
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('삭제'),
-          ),
-        ],
-      ),
-    );
-  }
+  void _showDeleteDialog(BuildContext context) =>
+      _confirmDeleteFolder(context, ref, widget.folder);
 }
 
 // 메모 노드
 class _NoteNode extends ConsumerWidget {
   final Note note;
   final int depth;
+  final double? prevSortOrder;
+  final double? nextSortOrder;
 
-  const _NoteNode({required this.note, required this.depth});
+  const _NoteNode({
+    super.key,
+    required this.note,
+    required this.depth,
+    this.prevSortOrder,
+    this.nextSortOrder,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // 선택이 바뀌어도 이 메모의 선택 여부가 같으면 다시 그리지 않음
-    final isSelected = ref.watch(
-      selectedNoteProvider.select((n) => n?.id == note.id),
-    );
+    final isSelected =
+        ref.watch(selectedNoteProvider.select((n) => n?.id == note.id)) &&
+        ref.watch(noteHighlightProvider);
 
     final noteRow = GestureDetector(
       onTap: () {
+        _TreeFocus.request(context);
         ref.read(selectedNoteProvider.notifier).select(note);
       },
       onSecondaryTapUp: (details) =>
@@ -882,7 +987,21 @@ class _NoteNode extends ConsumerWidget {
       ),
     );
 
+    // 메모 줄 위에 놓으면 위쪽 절반은 그 앞, 아래쪽 절반은 그 뒤
+    return _RowDropTarget(
+      parentId: note.folderId,
+      sortOrder: note.sortOrder ?? 0.0,
+      prevSortOrder: prevSortOrder,
+      nextSortOrder: nextSortOrder,
+      isFolder: false,
+      id: note.id!,
+      builder: (_) => _buildDraggable(context, noteRow),
+    );
+  }
+
+  Widget _buildDraggable(BuildContext context, Widget noteRow) {
     return Draggable<TreeDragData>(
+      dragAnchorStrategy: pointerDragAnchorStrategy,
       data: TreeDragData(
         isFolder: false,
         id: note.id!,
@@ -1008,6 +1127,189 @@ class _NoteNode extends ConsumerWidget {
             .toggleImportant(note.id!, !note.isImportant);
         break;
     }
+  }
+}
+
+/// 끌어 온 폴더·메모를 [parentId] 안의 [sortOrder] 자리로 옮김
+void _moveTreeItem(
+  WidgetRef ref,
+  TreeDragData data,
+  int? parentId,
+  double sortOrder,
+) {
+  if (data.isFolder) {
+    ref
+        .read(folderListProvider.notifier)
+        .moveFolderWithOrder(data.id, parentId, sortOrder);
+  } else {
+    ref
+        .read(noteListProvider.notifier)
+        .moveNoteWithOrder(data.id, parentId, sortOrder);
+  }
+}
+
+enum _DropZone { before, into, after }
+
+/// 트리 한 줄을 놓는 자리로: 위쪽 절반이면 그 줄 앞, 아래쪽 절반이면 뒤.
+/// 폴더 줄은 가운데에 놓으면 그 폴더 안 ([intoFolderId]).
+/// (줄 사이 얇은 선에 정확히 맞추지 않아도 폴더 밖·원하는 자리로 옮길 수 있게)
+class _RowDropTarget extends ConsumerStatefulWidget {
+  /// 이 줄이 들어 있는 폴더 (null이면 최상위)
+  final int? parentId;
+  final double sortOrder;
+
+  /// 바로 앞·뒤 줄의 순서 값 (없으면 null)
+  final double? prevSortOrder;
+  final double? nextSortOrder;
+
+  /// 이 줄 자체 (자기 위에 놓으면 무시)
+  final bool isFolder;
+  final int id;
+
+  /// 폴더 줄이면 그 폴더 id (가운데에 놓으면 안으로)
+  final int? intoFolderId;
+  final Widget Function(bool intoHovered) builder;
+
+  const _RowDropTarget({
+    required this.parentId,
+    required this.sortOrder,
+    required this.prevSortOrder,
+    required this.nextSortOrder,
+    required this.isFolder,
+    required this.id,
+    required this.builder,
+    this.intoFolderId,
+  });
+
+  @override
+  ConsumerState<_RowDropTarget> createState() => _RowDropTargetState();
+}
+
+class _RowDropTargetState extends ConsumerState<_RowDropTarget> {
+  _DropZone? _zone;
+
+  _DropZone _zoneAt(Offset global) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return _DropZone.after;
+    final dy = box.globalToLocal(global).dy;
+    final h = box.size.height;
+    if (widget.intoFolderId != null) {
+      if (dy < h * 0.25) return _DropZone.before;
+      if (dy > h * 0.75) return _DropZone.after;
+      return _DropZone.into;
+    }
+    return dy < h / 2 ? _DropZone.before : _DropZone.after;
+  }
+
+  bool _isSelf(TreeDragData data) =>
+      data.isFolder == widget.isFolder && data.id == widget.id;
+
+  /// 폴더를 자기 자신이나 그 하위 폴더 안으로 옮기려는지
+  bool _wouldNest(TreeDragData data, int? targetParent) {
+    if (!data.isFolder || targetParent == null) return false;
+    final all = ref.read(folderListProvider).value ?? const <Folder>[];
+    return ref
+        .read(folderRepositoryProvider)
+        .collectDescendantIds(all, data.id)
+        .contains(targetParent);
+  }
+
+  void _accept(TreeDragData data, _DropZone zone) {
+    switch (zone) {
+      case _DropZone.into:
+        final folderId = widget.intoFolderId!;
+        if (_wouldNest(data, folderId)) return;
+        // 폴더 안 맨 끝으로
+        final index = ref.read(folderListProvider).value ?? const <Folder>[];
+        final notes = ref.read(noteListProvider).value ?? const <Note>[];
+        final orders = [
+          for (final f in index)
+            if (f.parentId == folderId) f.sortOrder,
+          for (final n in notes)
+            if (n.folderId == folderId) n.sortOrder ?? 0.0,
+        ];
+        final last = orders.isEmpty
+            ? 0.0
+            : orders.reduce((a, b) => a > b ? a : b);
+        _moveTreeItem(ref, data, folderId, last + 1.0);
+      case _DropZone.before:
+        if (_wouldNest(data, widget.parentId)) return;
+        final prev = widget.prevSortOrder ?? widget.sortOrder - 1.0;
+        _moveTreeItem(
+          ref,
+          data,
+          widget.parentId,
+          (prev + widget.sortOrder) / 2,
+        );
+      case _DropZone.after:
+        if (_wouldNest(data, widget.parentId)) return;
+        final next = widget.nextSortOrder ?? widget.sortOrder + 1.0;
+        _moveTreeItem(
+          ref,
+          data,
+          widget.parentId,
+          (widget.sortOrder + next) / 2,
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DragTarget<TreeDragData>(
+      onWillAcceptWithDetails: (details) =>
+          !details.data.isFavoriteItem && !_isSelf(details.data),
+      onMove: (details) {
+        final zone = _zoneAt(details.offset);
+        if (zone != _zone) setState(() => _zone = zone);
+      },
+      onLeave: (_) => setState(() => _zone = null),
+      onAcceptWithDetails: (details) {
+        final zone = _zoneAt(details.offset);
+        setState(() => _zone = null);
+        _accept(details.data, zone);
+      },
+      builder: (context, candidates, _) {
+        final zone = candidates.isEmpty ? null : _zone;
+        final line = Container(height: 2, color: context.accent);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            widget.builder(zone == _DropZone.into),
+            if (zone == _DropZone.before)
+              Positioned(left: 6, right: 6, top: -1, child: line),
+            if (zone == _DropZone.after)
+              Positioned(left: 6, right: 6, bottom: -1, child: line),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 목록 아래 빈 곳: 여기에 놓으면 최상위 맨 끝으로
+class _RootEndDropTarget extends ConsumerWidget {
+  final double lastSortOrder;
+  const _RootEndDropTarget({required this.lastSortOrder});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return DragTarget<TreeDragData>(
+      onWillAcceptWithDetails: (details) => !details.data.isFavoriteItem,
+      onAcceptWithDetails: (details) =>
+          _moveTreeItem(ref, details.data, null, lastSortOrder + 1.0),
+      builder: (context, candidates, _) => Container(
+        key: const ValueKey('memo-tree-root-end'),
+        height: 120,
+        alignment: Alignment.topCenter,
+        child: candidates.isEmpty
+            ? null
+            : Container(
+                height: 2,
+                margin: const EdgeInsets.symmetric(horizontal: 12),
+                color: context.accent,
+              ),
+      ),
+    );
   }
 }
 
@@ -1249,7 +1551,10 @@ class _FavoriteItem extends ConsumerWidget {
       selectedFolderProvider.select((f) => f?.id == folder.id),
     );
     final child = GestureDetector(
-      onTap: () => ref.read(selectedFolderProvider.notifier).select(folder),
+      onTap: () {
+        _TreeFocus.request(context);
+        ref.read(selectedFolderProvider.notifier).select(folder);
+      },
       onSecondaryTapUp: (details) =>
           _showContextMenu(context, ref, details.globalPosition),
       child: _FavoriteRow(
@@ -1317,11 +1622,14 @@ class _FavoriteNoteItem extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isSelected = ref.watch(
-      selectedNoteProvider.select((n) => n?.id == note.id),
-    );
+    final isSelected =
+        ref.watch(selectedNoteProvider.select((n) => n?.id == note.id)) &&
+        ref.watch(noteHighlightProvider);
     final child = GestureDetector(
-      onTap: () => ref.read(selectedNoteProvider.notifier).select(note),
+      onTap: () {
+        _TreeFocus.request(context);
+        ref.read(selectedNoteProvider.notifier).select(note);
+      },
       onSecondaryTapUp: (details) =>
           _showContextMenu(context, ref, details.globalPosition),
       child: _FavoriteRow(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -198,18 +199,47 @@ class QuickMemoHotKeyService {
 
   QuickMemoShortcut? get current => _shortcut;
 
+  /// 단축키 기록 중 (일부러 해제해 둔 상태)
+  bool _paused = false;
+
+  /// 등록이 빠졌는지 주기적으로 확인
+  Timer? _watch;
+  static const watchInterval = Duration(seconds: 20);
+
   /// 단축키를 바꿔 등록 (null이면 해제)
   Future<void> apply(QuickMemoShortcut? shortcut) => _serial(() async {
     _shortcut = shortcut;
     await _unregister();
     await _register();
+    _watch?.cancel();
+    _watch = shortcut == null
+        ? null
+        : Timer.periodic(watchInterval, (_) => heal());
   });
 
   /// 단축키를 새로 누르는 동안 잠깐 해제 (누르면 빠른 메모가 열리지 않게)
-  Future<void> pause() => _serial(_unregister);
+  Future<void> pause() => _serial(() async {
+    _paused = true;
+    await _unregister();
+  });
 
   /// pause 뒤 원래 단축키를 다시 등록 (이미 등록돼 있으면 그대로)
-  Future<void> resume() => _serial(_register);
+  Future<void> resume() => _serial(() async {
+    _paused = false;
+    await _register();
+  });
+
+  /// 등록됐어야 할 단축키를 아무 프로그램도 잡고 있지 않으면(= 이 앱 등록이 빠짐)
+  /// 다시 등록. 앱이 켜질 때 다른 프로그램(예: 이전 실행·개발용 실행)이 같은 키를
+  /// 쥐고 있어 등록에 실패했다가, 그 프로그램이 꺼진 뒤에도 계속 안 되던 문제.
+  /// (Windows 등록 함수는 실패해도 알려 주지 않으므로 직접 확인)
+  Future<void> heal() => _serial(() async {
+    final s = _shortcut;
+    if (s == null || _paused) return;
+    if (s.isTakenByOtherApp()) return; // 이 앱(또는 다른 프로그램)이 쥐고 있음
+    _registered = null; // 빠져 있으므로 기록만 지우고 다시 등록
+    await _register();
+  });
 
   Future<void> _register() async {
     final s = _shortcut;

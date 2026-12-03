@@ -21,7 +21,14 @@ class SelectedNoteNotifier extends Notifier<Note?> {
   @override
   Note? build() => null;
 
-  void select(Note? note) => state = note;
+  /// 메모를 열면 폴더 하이라이트는 풀리고 이 메모가 하이라이트됨
+  void select(Note? note) {
+    state = note;
+    if (note != null) {
+      ref.read(selectedFolderProvider.notifier).clear();
+      ref.read(noteHighlightProvider.notifier).set(true);
+    }
+  }
 }
 
 final selectedNoteProvider = NotifierProvider<SelectedNoteNotifier, Note?>(
@@ -106,9 +113,13 @@ class NoteListNotifier extends AsyncNotifier<List<Note>> {
 
   Future<void> createNote({int? folderId}) async {
     final repo = ref.read(noteRepositoryProvider);
-    // folderId 파라미터가 명시적으로 넘어오면 그것 사용
-    // 없으면 현재 선택된 폴더 사용
-    final targetFolderId = folderId ?? ref.read(selectedFolderProvider)?.id;
+    // 위치: 지정한 폴더 → 하이라이트된 폴더 → 하이라이트된 메모와 같은 폴더 → 최상위
+    final targetFolderId =
+        folderId ??
+        ref.read(selectedFolderProvider)?.id ??
+        (ref.read(noteHighlightProvider)
+            ? ref.read(selectedNoteProvider)?.folderId
+            : null);
 
     final currentNotes = (state.value ?? [])
         .where((n) => n.folderId == targetFolderId)
@@ -128,18 +139,29 @@ class NoteListNotifier extends AsyncNotifier<List<Note>> {
     ref.read(selectedNoteProvider.notifier).select(note);
   }
 
+  /// 편집기의 자동 저장 (제목·본문만 바뀜).
+  /// 목록에 보이는 제목이 그대로면 목록을 건드리지 않음 → 입력을 멈출 때마다
+  /// 메모 목록·탭 바 전체가 다시 그려지지 않게.
   Future<void> saveNote(Note note) async {
     final repo = ref.read(noteRepositoryProvider);
-    // 목록에는 본문 없이 둠 (자동 저장마다 긴 본문을 목록에 들고 있지 않게).
-    // 검색 결과는 본문까지 읽은 목록이므로 본문을 바꿔 넣음.
+    // 검색 결과는 본문까지 읽은 목록이므로(본문 글자로 거름) 본문도 바꿔 넣음.
     // (ref는 await 전에만 씀 — 그사이 검색어가 바뀌면 ref를 쓸 수 없음)
-    final listed = ref.read(searchQueryProvider).isEmpty
-        ? note.withoutContent()
-        : note;
+    final searching = ref.read(searchQueryProvider).isNotEmpty;
     await repo.saveNote(note);
     final current = state.value ?? [];
+    final listed = current.where((n) => n.id == note.id).firstOrNull;
+    if (listed == null) return;
+    // 목록 항목이 옛 본문을 들고 있으면(새로 만든 메모 등) 본문을 비워야 함
+    // (그대로 두면 loadContent가 옛 본문을 돌려줌)
+    if (!searching && listed.title == note.title && !listed.contentLoaded) {
+      return;
+    }
+    // 즐겨찾기·폴더 등은 목록의 최신 값을 두고 제목(검색 중이면 본문도)만 바꿈
+    final replaced = searching
+        ? listed.copyWith(title: note.title, content: note.content)
+        : listed.withoutContent().copyWith(title: note.title);
     state = AsyncData([
-      for (final n in current) n.id == note.id ? listed : n,
+      for (final n in current) n.id == note.id ? replaced : n,
     ]);
   }
 

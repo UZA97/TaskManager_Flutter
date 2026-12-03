@@ -125,22 +125,33 @@ final folderListProvider =
       FolderListNotifier.new,
     );
 
-// 선택된 폴더
+// 메모 목록에서 하이라이트된 폴더 (한 번에 폴더·메모 중 하나만 하이라이트)
+// - 폴더를 누르면 그 폴더만 하이라이트 (열린 메모는 그대로, 목록 하이라이트만 꺼짐)
+// - 메모를 열면 폴더 하이라이트는 풀림
+// - 새 메모는 하이라이트된 폴더 → 하이라이트된 메모의 폴더 → 최상위 순으로 만들어짐
 class SelectedFolderNotifier extends Notifier<Folder?> {
   @override
   Folder? build() => null;
 
   void select(Folder? folder) {
-    // 같은 폴더 클릭 시 선택 해제
-    if (state?.id == folder?.id) {
-      state = null;
-    } else {
-      state = folder;
-    }
+    state = folder;
+    if (folder != null) ref.read(noteHighlightProvider.notifier).set(false);
   }
 
   void clear() => state = null;
 }
+
+/// 열린 메모를 목록에서 하이라이트할지 (폴더를 누르거나 빈 곳을 누르면 꺼짐)
+class NoteHighlightNotifier extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void set(bool value) => state = value;
+}
+
+final noteHighlightProvider = NotifierProvider<NoteHighlightNotifier, bool>(
+  NoteHighlightNotifier.new,
+);
 
 final selectedFolderProvider =
     NotifierProvider<SelectedFolderNotifier, Folder?>(

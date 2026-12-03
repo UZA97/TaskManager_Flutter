@@ -231,6 +231,14 @@ class _StickerTodoViewState extends ConsumerState<StickerTodoView> {
     await ref.read(todoListProvider.notifier).setDue(todo.id, picked.due);
   }
 
+  void _delete(TodoItem todo) {
+    setState(() {
+      _justDone.remove(todo.id);
+      if (_expanded == todo.id) _expanded = null;
+    });
+    ref.read(todoListProvider.notifier).delete(todo.id);
+  }
+
   void _toggle(TodoItem todo) {
     final done = !todo.done;
     setState(() => done ? _justDone.add(todo.id) : _justDone.remove(todo.id));
@@ -359,6 +367,7 @@ class _StickerTodoViewState extends ConsumerState<StickerTodoView> {
                           onAddSub: (title) => ref
                               .read(todoListProvider.notifier)
                               .addSubtask(todo.id, title),
+                          onDelete: () => _delete(todo),
                           onOpen: () => ref
                               .read(stickerModeProvider.notifier)
                               .exit(openTodo: todo.id),
@@ -452,6 +461,7 @@ class _StickerRow extends StatefulWidget {
   final void Function(TodoItem sub, String title) onRenameSub;
   final ValueChanged<TodoItem> onDeleteSub;
   final ValueChanged<String> onAddSub;
+  final VoidCallback onDelete;
   const _StickerRow({
     super.key,
     required this.todo,
@@ -466,6 +476,7 @@ class _StickerRow extends StatefulWidget {
     required this.onRenameSub,
     required this.onDeleteSub,
     required this.onAddSub,
+    required this.onDelete,
   });
 
   @override
@@ -588,6 +599,13 @@ class _StickerRowState extends State<_StickerRow> {
                         dueLabel(due, widget.now),
                         style: TextStyle(fontSize: 11, color: muted),
                       ),
+                    ),
+                  // 삭제: 마우스를 올렸거나 펼쳤을 때 (하위 할 일도 함께 지워짐)
+                  if (_hover || expanded)
+                    _DeleteButton(
+                      key: ValueKey('sticker-delete-${todo.id}'),
+                      size: 15,
+                      onTap: widget.onDelete,
                     ),
                 ],
               ),
@@ -848,20 +866,49 @@ class _StickerSubRowState extends State<_StickerSubRow> {
                     ),
                   ),
           ),
-          if (_hover && !_editing)
-            GestureDetector(
+          // 펼친 동안에는 늘 보임 (마우스를 올리면 진하게)
+          if (!_editing)
+            _DeleteButton(
               key: ValueKey('sticker-subdelete-${sub.id}'),
-              behavior: HitTestBehavior.opaque,
+              size: 14,
+              faint: !_hover,
               onTap: widget.onDelete,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 3, 2, 3),
-                  child: Icon(Icons.delete_outline, size: 14, color: muted),
-                ),
-              ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 휴지통 버튼 (물결 효과 없음). [faint]면 옅게
+class _DeleteButton extends StatelessWidget {
+  final double size;
+  final bool faint;
+  final VoidCallback onTap;
+  const _DeleteButton({
+    super.key,
+    required this.size,
+    required this.onTap,
+    this.faint = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    // 툴팁은 넣지 않음 (목록 순서가 바뀔 때 Flutter 3.38 툴팁 Null check 오류)
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
+          child: Icon(
+            Icons.delete_outline,
+            size: size,
+            color: faint ? muted.withValues(alpha: 0.45) : muted,
+          ),
+        ),
       ),
     );
   }

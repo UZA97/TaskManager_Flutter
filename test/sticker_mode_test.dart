@@ -251,6 +251,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('sticker-sub-add')), findsNothing);
 
+    // 할 일 삭제: 펼치면 휴지통 버튼
+    final todayTodo = byTitle('오늘 일');
+    await tester.tap(find.text('오늘 일'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('sticker-delete-${todayTodo.id}')));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(todoListProvider).value!.any((t) => t.id == todayTodo.id),
+      isFalse,
+    );
+    expect(find.text('오늘 일'), findsNothing);
+    expect(find.text('할 일 · 3'), findsOneWidget);
+
     // 항상 위 끄기
     await tester.tap(find.byKey(const ValueKey('sticker-pin')));
     await tester.pumpAndSettle();

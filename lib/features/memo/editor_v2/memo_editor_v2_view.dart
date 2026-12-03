@@ -1045,10 +1045,11 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
           Expanded(
             child: TextField(
               controller: _titleController,
+              // 본문 제목1(28)보다 커야 메모 제목과 본문이 구분됨
               style: const TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.2,
+                fontSize: 32,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
               ),
               decoration: const InputDecoration(
                 hintText: '제목 없음',
@@ -1523,7 +1524,15 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
                   ),
                 ),
               _buildHeader(hasTags),
-              const SizedBox(height: 8), // 제목 <-> 내용 간격
+              // 제목과 본문 사이 구분선 (본문 첫 줄이 제목처럼 보이지 않게)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(36, 6, 24, 14),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: context.lineSubtle,
+                ),
+              ),
               Expanded(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
