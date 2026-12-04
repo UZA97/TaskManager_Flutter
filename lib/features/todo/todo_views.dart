@@ -10,7 +10,7 @@ import 'todo_provider.dart';
 const _overdueColor = Color(0xFFE5534B);
 
 /// 기한 묶음별 색 (테마색과 상관없이 고정. 다크 모드는 조금 밝게)
-/// 기한 지남 빨강 · 오늘 주황 · 이번 주 초록 · 나중에 보라 · 기한 없음 회색
+/// 기한 지남 빨강 · 오늘 주황 · 이번 주 초록 · 나중에 보라 · 기한 없음 청록 · 완료 남색
 Color todoBucketColor(BuildContext context, TodoBucket bucket) {
   final dark = context.isDark;
   return switch (bucket) {
@@ -20,7 +20,8 @@ Color todoBucketColor(BuildContext context, TodoBucket bucket) {
     TodoBucket.week => dark ? const Color(0xFF51CF66) : const Color(0xFF2B8A3E),
     TodoBucket.later =>
       dark ? const Color(0xFFCC5DE8) : const Color(0xFF9C36B5),
-    TodoBucket.none => Theme.of(context).colorScheme.onSurfaceVariant,
+    TodoBucket.none => dark ? const Color(0xFF3BC9DB) : const Color(0xFF0C8599),
+    TodoBucket.done => dark ? const Color(0xFF91A7FF) : const Color(0xFF4263EB),
   };
 }
 
@@ -205,14 +206,11 @@ class TodoSidebarView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final all = ref.watch(todoListProvider).value ?? const <TodoItem>[];
-    final showDone = ref.watch(todoShowDoneProvider);
-    final notifier = ref.read(todoShowDoneProvider.notifier);
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
 
     final now = DateTime.now();
     final tops = all.where((t) => !t.isSubtask).toList();
     final open = tops.where((t) => !t.done).toList();
-    final doneCount = tops.length - open.length;
     final overdue = open
         .where((t) => todoBucketOf(t.dueDate, now) == TodoBucket.overdue)
         .length;
@@ -246,28 +244,11 @@ class TodoSidebarView extends ConsumerWidget {
                     ],
                   ),
                 ),
-                _FilterTile(
-                  icon: Icons.inbox_outlined,
-                  label: '할 일',
-                  count: open.length,
-                  warn: overdue > 0,
-                  selected: !showDone,
-                  onTap: () => notifier.show(false),
-                ),
-                _FilterTile(
-                  icon: Icons.task_alt,
-                  label: '완료',
-                  count: doneCount,
-                  selected: showDone,
-                  onTap: () => notifier.show(true),
-                ),
-                const SizedBox(height: 16),
                 _TodayCard(done: progress.done, total: progress.total),
                 if (overdue > 0)
                   _OverdueLink(
                     count: overdue,
                     onTap: () {
-                      notifier.show(false);
                       ref
                           .read(todoCollapsedGroupsProvider.notifier)
                           .expand(TodoBucket.overdue);
@@ -277,77 +258,6 @@ class TodoSidebarView extends ConsumerWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _FilterTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final int count;
-  final bool selected;
-  final bool warn;
-  final VoidCallback onTap;
-  const _FilterTile({
-    required this.icon,
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
-    this.warn = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    final iconColor = selected
-        ? context.accent
-        : warn && count > 0
-        ? _overdueColor
-        : muted;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-      child: Material(
-        color: selected ? context.selectedTint : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          child: SizedBox(
-            height: 32,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(
-                children: [
-                  Icon(icon, size: 16, color: iconColor),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      label,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                      ),
-                    ),
-                  ),
-                  if (count > 0)
-                    Text(
-                      '$count',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: warn ? _overdueColor : muted,
-                        fontWeight: warn ? FontWeight.w600 : null,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -530,7 +440,6 @@ class _TodoViewState extends ConsumerState<TodoView> {
   @override
   Widget build(BuildContext context) {
     final async = ref.watch(todoListProvider);
-    final showDone = ref.watch(todoShowDoneProvider);
     final selectedId = ref.watch(todoSelectedProvider);
     final collapsed = ref.watch(todoCollapsedGroupsProvider);
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
@@ -552,15 +461,11 @@ class _TodoViewState extends ConsumerState<TodoView> {
     // 하위 할 일은 상위 할 일 아래에 함께 보여 줌
     final tops = all.where((t) => !t.isSubtask);
     final openCount = tops.where((t) => !t.done).length;
-    final List<TodoItem> shown;
-    if (showDone) {
-      // 최근에 끝낸 것부터
-      shown = tops.where((t) => t.done && matches(t)).toList()
-        ..sort((a, b) => (b.doneAt ?? '').compareTo(a.doneAt ?? ''));
-    } else {
-      shown = tops.where((t) => !t.done && matches(t)).toList()
-        ..sort(_byCreated ? (a, b) => b.id.compareTo(a.id) : compareTodos);
-    }
+    // 남은 할 일 + 완료한 할 일 (완료는 맨 아래 '완료' 묶음, 최근에 끝낸 것부터)
+    final open = tops.where((t) => !t.done && matches(t)).toList()
+      ..sort(_byCreated ? (a, b) => b.id.compareTo(a.id) : compareTodos);
+    final done = tops.where((t) => t.done && matches(t)).toList()
+      ..sort((a, b) => (b.doneAt ?? '').compareTo(a.doneAt ?? ''));
 
     Widget entry(TodoItem todo, {bool overdue = false}) => _TodoEntry(
       key: ValueKey(todo.id),
@@ -571,20 +476,19 @@ class _TodoViewState extends ConsumerState<TodoView> {
       onSelect: () => _select(todo.id),
     );
 
-    final title = showDone ? '완료' : '할 일';
     final emptyText = query.isNotEmpty
         ? '"${_search.text.trim()}"에 맞는 할 일이 없습니다'
-        : showDone
-        ? '완료한 할 일이 없습니다'
-        : '남은 할 일이 없습니다';
+        : '할 일이 없습니다';
 
     // 남은 할 일은 기한별로 묶어 보여 줌 (기한 지남 → 오늘 → 이번 주 → 나중에 → 기한 없음)
     final groups = <TodoBucket, List<TodoItem>>{};
-    if (!showDone && !_byCreated) {
-      for (final todo in shown) {
+    if (!_byCreated) {
+      for (final todo in open) {
         groups.putIfAbsent(todoBucketOf(todo.dueDate, now), () => []).add(todo);
       }
     }
+    // 완료 묶음은 접혀 있으면 줄을 만들지 않음 (검색 중에는 펼쳐 보여 줌)
+    final doneCollapsed = query.isEmpty && collapsed.contains(TodoBucket.done);
 
     final list = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -595,7 +499,7 @@ class _TodoViewState extends ConsumerState<TodoView> {
             children: [
               Expanded(
                 child: Text(
-                  title,
+                  '할 일',
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 26,
@@ -619,22 +523,12 @@ class _TodoViewState extends ConsumerState<TodoView> {
                   if (!_searching) _search.clear();
                 }),
               ),
-              if (!showDone)
-                _ToolButton(
-                  key: const ValueKey('todo-sort'),
-                  icon: Icons.sort,
-                  label: _byCreated ? '최근 추가순' : '기한순',
-                  onTap: _pickSort,
-                ),
-              if (showDone && shown.isNotEmpty)
-                _ToolButton(
-                  icon: Icons.delete_sweep_outlined,
-                  label: '모두 지우기',
-                  onTap: (_) => _confirmClearDone(
-                    context,
-                    tops.where((t) => t.done).length,
-                  ),
-                ),
+              _ToolButton(
+                key: const ValueKey('todo-sort'),
+                icon: Icons.sort,
+                label: _byCreated ? '최근 추가순' : '기한순',
+                onTap: _pickSort,
+              ),
             ],
           ),
         ),
@@ -648,7 +542,7 @@ class _TodoViewState extends ConsumerState<TodoView> {
               ),
               Text('  ·  ', style: TextStyle(fontSize: 12, color: muted)),
               Text(
-                showDone ? '${tops.length - openCount}개 완료' : '$openCount개 남음',
+                '$openCount개 남음',
                 style: TextStyle(fontSize: 12, color: muted),
               ),
             ],
@@ -682,13 +576,12 @@ class _TodoViewState extends ConsumerState<TodoView> {
               ),
             ),
           ),
-        if (!showDone)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-            child: _AddTodoField(focusNode: _addFocus),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+          child: _AddTodoField(focusNode: _addFocus),
+        ),
         Expanded(
-          child: shown.isEmpty
+          child: open.isEmpty && done.isEmpty
               ? Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -702,10 +595,10 @@ class _TodoViewState extends ConsumerState<TodoView> {
               : ListView(
                   padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
                   children: [
-                    if (showDone || _byCreated)
+                    if (_byCreated && open.isNotEmpty)
                       _GroupCard(
-                        count: shown.length,
-                        children: [for (final todo in shown) entry(todo)],
+                        count: open.length,
+                        children: [for (final todo in open) entry(todo)],
                       )
                     else
                       for (final bucket in TodoBucket.values)
@@ -722,6 +615,24 @@ class _TodoViewState extends ConsumerState<TodoView> {
                                 ),
                             ],
                           ),
+                    if (done.isNotEmpty)
+                      _GroupCard(
+                        bucket: TodoBucket.done,
+                        count: done.length,
+                        collapsed: doneCollapsed,
+                        trailing: query.isEmpty
+                            ? _ToolButton(
+                                key: const ValueKey('todo-clear-done'),
+                                icon: Icons.delete_sweep_outlined,
+                                label: '모두 지우기',
+                                onTap: (_) =>
+                                    _confirmClearDone(context, done.length),
+                              )
+                            : null,
+                        children: doneCollapsed
+                            ? const []
+                            : [for (final todo in done) entry(todo)],
+                      ),
                   ],
                 ),
         ),
@@ -1207,11 +1118,15 @@ class _GroupCard extends ConsumerWidget {
   final int count;
   final bool collapsed;
   final List<Widget> children;
+
+  /// 묶음 제목 줄 오른쪽 끝 (예: 완료 묶음의 '모두 지우기')
+  final Widget? trailing;
   const _GroupCard({
     this.bucket,
     required this.count,
     required this.children,
     this.collapsed = false,
+    this.trailing,
   });
 
   @override
@@ -1219,8 +1134,10 @@ class _GroupCard extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     final muted = scheme.onSurfaceVariant;
     final bucket = this.bucket;
-    final labelColor = bucket == null ? null : todoBucketColor(context, bucket);
-    final colored = bucket != null && bucket != TodoBucket.none;
+    final labelColor = bucket == null
+        ? muted
+        : todoBucketColor(context, bucket);
+    final colored = bucket != null;
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
@@ -1229,7 +1146,7 @@ class _GroupCard extends ConsumerWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: colored
-              ? labelColor!.withValues(alpha: 0.35)
+              ? labelColor.withValues(alpha: 0.35)
               : context.lineSubtle,
         ),
       ),
@@ -1237,7 +1154,7 @@ class _GroupCard extends ConsumerWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: colored
-              ? Border(left: BorderSide(color: labelColor!, width: 3))
+              ? Border(left: BorderSide(color: labelColor, width: 3))
               : null,
         ),
         child: Material(
@@ -1251,46 +1168,52 @@ class _GroupCard extends ConsumerWidget {
                   onTap: () => ref
                       .read(todoCollapsedGroupsProvider.notifier)
                       .toggle(bucket),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
-                    child: Row(
-                      children: [
-                        Icon(
-                          collapsed ? Icons.chevron_right : Icons.expand_more,
-                          size: 18,
-                          color: labelColor ?? muted,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          bucket.label,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
+                  // 제목 줄은 묶음 색을 옅게 깔아 구분
+                  child: Ink(
+                    color: labelColor.withValues(alpha: 0.08),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            collapsed ? Icons.chevron_right : Icons.expand_more,
+                            size: 18,
                             color: labelColor,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: (labelColor ?? muted).withValues(
-                              alpha: 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '$count',
+                          const SizedBox(width: 6),
+                          Text(
+                            bucket.label,
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: labelColor ?? muted,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: labelColor,
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: (labelColor).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '$count',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: labelColor,
+                              ),
+                            ),
+                          ),
+                          if (trailing case final trailing?) ...[
+                            const Spacer(),
+                            trailing,
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

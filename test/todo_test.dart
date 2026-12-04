@@ -239,9 +239,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('지난 일'), findsOneWidget);
-        expect(find.text('끝낸 일'), findsNothing); // 완료는 따로
+        // 완료는 맨 아래 '완료' 묶음 (처음엔 접혀 있음)
+        expect(find.text('완료'), findsOneWidget);
+        expect(find.text('끝낸 일'), findsNothing);
         expect(find.text('기한 지남'), findsOneWidget); // 묶음 제목
-        // 사이드 패널은 '할 일'과 '완료' 두 개뿐
         expect(find.text('전체'), findsNothing);
         expect(find.text('나중에'), findsNothing);
         expect(find.text('3개 남음'), findsWidgets); // 하위 할 일은 세지 않음
@@ -249,11 +250,26 @@ void main() {
         expect(find.text('0/1'), findsOneWidget);
         expect(find.text('할 일 추가 (Enter) · 하위 할 일 (Tab)'), findsOneWidget);
 
-        // 완료 보기
-        await tester.tap(find.text('완료').first);
+        // 완료 묶음 펼치기: 남은 할 일과 함께 보임
+        // 할 일 목록 (세로 스크롤 중 마지막; 입력창의 스크롤은 가로)
+        final list = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .last;
+        final header = find.byKey(const ValueKey('todo-group-done'));
+        await tester.ensureVisible(header);
         await tester.pumpAndSettle();
+        await tester.tap(header);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('끝낸 일'),
+          100,
+          scrollable: list,
+        );
         expect(find.text('끝낸 일'), findsOneWidget);
-        expect(find.text('지난 일'), findsNothing);
+        expect(find.text('지난 일'), findsOneWidget);
+        expect(find.byKey(const ValueKey('todo-clear-done')), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }

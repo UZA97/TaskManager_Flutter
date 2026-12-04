@@ -35,6 +35,15 @@ final selectedNoteProvider = NotifierProvider<SelectedNoteNotifier, Note?>(
   SelectedNoteNotifier.new,
 );
 
+/// 새 메모(+)가 들어갈 폴더 id (null이면 최상위).
+/// 하이라이트된 폴더 → 하이라이트된 메모와 같은 폴더 → 최상위
+final newNoteFolderIdProvider = Provider<int?>((ref) {
+  final folderId = ref.watch(selectedFolderProvider.select((f) => f?.id));
+  if (folderId != null) return folderId;
+  if (!ref.watch(noteHighlightProvider)) return null;
+  return ref.watch(selectedNoteProvider.select((n) => n?.folderId));
+});
+
 // 메모를 연 뒤 커서를 옮길 체크리스트 항목 (오늘 브리핑에서 이동할 때)
 typedef MemoFocusRequest = ({int noteId, List<int> path, String text});
 
@@ -113,13 +122,7 @@ class NoteListNotifier extends AsyncNotifier<List<Note>> {
 
   Future<void> createNote({int? folderId}) async {
     final repo = ref.read(noteRepositoryProvider);
-    // 위치: 지정한 폴더 → 하이라이트된 폴더 → 하이라이트된 메모와 같은 폴더 → 최상위
-    final targetFolderId =
-        folderId ??
-        ref.read(selectedFolderProvider)?.id ??
-        (ref.read(noteHighlightProvider)
-            ? ref.read(selectedNoteProvider)?.folderId
-            : null);
+    final targetFolderId = folderId ?? ref.read(newNoteFolderIdProvider);
 
     final currentNotes = (state.value ?? [])
         .where((n) => n.folderId == targetFolderId)

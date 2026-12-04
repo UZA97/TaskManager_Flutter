@@ -15,7 +15,10 @@ enum TodoBucket {
   today('오늘'),
   week('이번 주'),
   later('나중에'),
-  none('기한 없음');
+  none('기한 없음'),
+
+  /// 완료한 할 일 (기한과 무관, 목록 맨 아래)
+  done('완료');
 
   const TodoBucket(this.label);
   final String label;
@@ -196,18 +199,6 @@ final todoListProvider =
       TodoListNotifier.new,
     );
 
-/// 할 일 탭에서 보는 목록: 남은 할 일(false) / 완료(true)
-class TodoShowDoneNotifier extends Notifier<bool> {
-  @override
-  bool build() => false;
-
-  void show(bool done) => state = done;
-}
-
-final todoShowDoneProvider = NotifierProvider<TodoShowDoneNotifier, bool>(
-  TodoShowDoneNotifier.new,
-);
-
 /// 상세 패널에 연 할 일 id (null이면 패널 닫힘)
 class TodoSelectionNotifier extends Notifier<int?> {
   @override
@@ -222,8 +213,13 @@ final todoSelectedProvider = NotifierProvider<TodoSelectionNotifier, int?>(
 
 /// 접어 둔 것들 (묶음, 하위 할 일 목록)
 class TodoCollapseNotifier<T> extends Notifier<Set<T>> {
+  TodoCollapseNotifier([this.initial = const {}]);
+
+  /// 처음부터 접어 둘 것
+  final Set<T> initial;
+
   @override
-  Set<T> build() => {};
+  Set<T> build() => {...initial};
 
   void toggle(T key) =>
       state = state.contains(key) ? ({...state}..remove(key)) : {...state, key};
@@ -233,10 +229,10 @@ class TodoCollapseNotifier<T> extends Notifier<Set<T>> {
   }
 }
 
-/// 접어 둔 기한 묶음
+/// 접어 둔 묶음 (완료 묶음은 계속 쌓이므로 처음엔 접어 둠)
 final todoCollapsedGroupsProvider =
     NotifierProvider<TodoCollapseNotifier<TodoBucket>, Set<TodoBucket>>(
-      TodoCollapseNotifier<TodoBucket>.new,
+      () => TodoCollapseNotifier<TodoBucket>(const {TodoBucket.done}),
     );
 
 /// 하위 할 일을 접어 둔 할 일 id

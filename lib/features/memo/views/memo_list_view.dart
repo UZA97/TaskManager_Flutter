@@ -130,13 +130,34 @@ class _MemoListViewState extends ConsumerState<MemoListView> {
           style: square(scheme.surfaceContainerHigh, scheme.onSurface),
         ),
         const SizedBox(width: 6),
-        IconButton(
-          tooltip: '새 메모',
-          onPressed: () => ref.read(noteListProvider.notifier).createNote(),
-          icon: const Icon(Icons.add, size: 18),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-          style: square(context.accent, scheme.onPrimary),
+        // 툴팁에 새 메모가 들어갈 곳을 보여줌 (이 버튼만 다시 그림)
+        Consumer(
+          builder: (context, ref, _) {
+            final folderId = ref.watch(newNoteFolderIdProvider);
+            final folderName = folderId == null
+                ? null
+                : ref.watch(
+                    folderListProvider.select(
+                      (s) => s.value
+                          ?.where((f) => f.id == folderId)
+                          .firstOrNull
+                          ?.name,
+                    ),
+                  );
+            return IconButton(
+              tooltip: folderId == null
+                  ? '새 메모 (최상위)'
+                  : folderName == null
+                  ? '새 메모'
+                  : "새 메모 ('$folderName' 폴더)",
+              onPressed: () =>
+                  ref.read(noteListProvider.notifier).createNote(),
+              icon: const Icon(Icons.add, size: 18),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              style: square(context.accent, scheme.onPrimary),
+            );
+          },
         ),
       ],
     );
