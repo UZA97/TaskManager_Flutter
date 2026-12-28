@@ -2,22 +2,33 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/theme/app_colors.dart';
+import 'block_editor_controller.dart';
 import 'editor_block.dart';
+import 'styled_text_controller.dart';
 
-/// 표 블록: rawData['rows']에 칸 글자를 2차원 목록으로 저장 (첫 행은 머리글)
+/// 표 블록: rawData['rows']에 칸 글자를 2차원 목록으로 저장 (첫 행은 머리글).
+/// 칸 글자 서식은 rawData['cell_deltas']에 칸마다 delta로 함께 저장
+/// ('rows'는 그대로 두어 옛 버전·내보내기에서도 글자는 보임).
 class TableBlockView extends StatefulWidget {
   const TableBlockView({
     super.key,
     required this.block,
+    required this.editor,
     required this.onChanged,
     required this.onDelete,
+    required this.onExit,
   });
 
   final EditorBlock block;
+  final BlockEditorController editor;
   final VoidCallback onChanged;
   final VoidCallback onDelete;
+
+  /// 첫 행에서 ↑(-1) / 마지막 행에서 ↓(1): 표 밖 윗줄·아랫줄로
+  final ValueChanged<int> onExit;
 
   @override
   State<TableBlockView> createState() => _TableBlockViewState();
@@ -34,7 +45,9 @@ enum _TableAction {
 }
 
 class _TableBlockViewState extends State<TableBlockView> {
-  late List<List<TextEditingController>> _cells;
+  /// 칸 입력창 (서식 있는 글자). [_cellFocus]와 같은 모양.
+  late List<List<StyledTextController>> _cells;
+  late List<List<FocusNode>> _cellFocus;
 
   /// 마우스를 올렸는지 (표 전체 대신 버튼·손잡이만 다시 그림)
   final _hovered = ValueNotifier(false);
@@ -65,9 +78,12 @@ class _TableBlockViewState extends State<TableBlockView> {
   @override
   void initState() {
     super.initState();
+    final deltas = tableCellDeltasOf(widget.block);
     _cells = [
-      for (final row in tableRowsOf(widget.block))
-        [for (final text in row) TextEditingController(text: text)],
+      for (final row in deltas) [for (final delta in row) _newCell(delta)],
+    ];
+    _cellFocus = [
+      for (final row in _cells) [for (final cell in row) cell.focusNode!],
     ];
     final widths = _data['col_widths'];
     if (widths is List && widths.length == _columns) {
@@ -81,7 +97,34 @@ class _TableBlockViewState extends State<TableBlockView> {
     _focus.addListener(_onFocusChanged);
   }
 
+  /// 칸 하나 (입력창 + 포커스). 칸에 커서가 오면 툴바 서식이 이 칸에 적용됨.
+  StyledTextController _newCell([List<Map<String, Object?>> delta = const []]) {
+    final cell = StyledTextController.fromDelta(delta);
+    final focus = FocusNode(debugLabel: 'table cell');
+    cell
+      ..focusNode = focus
+      ..onEdited = _save;
+    focus
+      ..onKeyEvent = _onCellKey
+      ..addListener(() {
+        if (focus.hasFocus) widget.editor.setActiveCell(widget.block, cell);
+      });
+    return cell;
+  }
+
+  void _disposeCell(StyledTextController cell) {
+    widget.editor.releaseCell(cell);
+    final focus = cell.focusNode;
+    cell.dispose();
+    // 포커스가 다른 칸으로 옮겨간 뒤에 정리
+    WidgetsBinding.instance.addPostFrameCallback((_) => focus?.dispose());
+  }
+
   void _onFocusChanged() {
+    // 칸이 아니라 표 자체를 고르면 툴바 서식은 표 칸에 적용되지 않음
+    if (_focus.hasPrimaryFocus) {
+      widget.editor.setActiveCell(widget.block, null);
+    }
     if (mounted) setState(() {});
   }
 
@@ -90,9 +133,7 @@ class _TableBlockViewState extends State<TableBlockView> {
     _focus.removeListener(_onFocusChanged);
     _hovered.dispose();
     for (final row in _cells) {
-      for (final cell in row) {
-        cell.dispose();
-      }
+      row.forEach(_disposeCell);
     }
     super.dispose();
   }
@@ -103,6 +144,17 @@ class _TableBlockViewState extends State<TableBlockView> {
     _data['rows'] = [
       for (final row in _cells) [for (final cell in row) cell.text],
     ];
+    // 서식이 하나라도 있을 때만 칸별 delta 저장 (없으면 글자만)
+    final styled = _cells.any(
+      (row) => row.any((c) => c.marks.any((m) => m.isNotEmpty)),
+    );
+    if (styled) {
+      _data['cell_deltas'] = [
+        for (final row in _cells) [for (final cell in row) cell.toDelta()],
+      ];
+    } else {
+      _data.remove('cell_deltas');
+    }
     final widths = _widths;
     if (widths == null) {
       _data.remove('col_widths');
@@ -116,6 +168,90 @@ class _TableBlockViewState extends State<TableBlockView> {
       _data['row_heights'] = [for (final h in heights) h.roundToDouble()];
     }
     widget.onChanged();
+  }
+
+  // ───────────── 키보드 (칸 이동·서식)
+
+  (int, int)? _positionOf(FocusNode node) {
+    for (var r = 0; r < _cellFocus.length; r++) {
+      final c = _cellFocus[r].indexOf(node);
+      if (c >= 0) return (r, c);
+    }
+    return null;
+  }
+
+  /// 칸에 커서 (처음 또는 끝)
+  void _focusCell(int row, int col, {bool atEnd = true}) {
+    final cell = _cells[row][col];
+    cell.selection = TextSelection.collapsed(
+      offset: atEnd ? cell.text.length : 0,
+    );
+    _cellFocus[row][col].requestFocus();
+  }
+
+  KeyEventResult _onCellKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final pos = _positionOf(node);
+    if (pos == null) return KeyEventResult.ignored;
+    final (row, col) = pos;
+    final keyboard = HardwareKeyboard.instance;
+    final ctrl = keyboard.isControlPressed;
+    final shift = keyboard.isShiftPressed;
+    final key = event.logicalKey;
+    if (keyboard.isAltPressed) return KeyEventResult.ignored;
+
+    if (ctrl) {
+      final mark = switch (key) {
+        LogicalKeyboardKey.keyB => 'bold',
+        LogicalKeyboardKey.keyI => 'italic',
+        LogicalKeyboardKey.keyU => 'underline',
+        LogicalKeyboardKey.keyX when shift => 'strikethrough',
+        _ => null,
+      };
+      if (mark == null) return KeyEventResult.ignored;
+      widget.editor.toggleMark(mark);
+      return KeyEventResult.handled;
+    }
+
+    // Tab: 다음 칸 (마지막 칸이면 새 행), Shift+Tab: 이전 칸
+    if (key == LogicalKeyboardKey.tab) {
+      if (shift) {
+        if (col > 0) {
+          _focusCell(row, col - 1);
+        } else if (row > 0) {
+          _focusCell(row - 1, _columns - 1);
+        }
+      } else if (col < _columns - 1) {
+        _focusCell(row, col + 1);
+      } else if (row < _cells.length - 1) {
+        _focusCell(row + 1, 0);
+      } else {
+        _insertRow(_cells.length);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _focusCell(_cells.length - 1, 0);
+        });
+      }
+      return KeyEventResult.handled;
+    }
+
+    // ↑↓: 칸 안 첫 줄/마지막 줄에서만 위아래 칸으로 (칸 안 여러 줄은 그 안에서 이동)
+    final cell = _cells[row][col];
+    final sel = cell.selection;
+    if (!shift && sel.isValid && sel.isCollapsed) {
+      if (key == LogicalKeyboardKey.arrowUp &&
+          !cell.text.substring(0, sel.start).contains('\n')) {
+        row > 0 ? _focusCell(row - 1, col) : widget.onExit(-1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowDown &&
+          !cell.text.substring(sel.end).contains('\n')) {
+        row < _cells.length - 1 ? _focusCell(row + 1, col) : widget.onExit(1);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   // ───────────── 크기 조절
@@ -208,11 +344,17 @@ class _TableBlockViewState extends State<TableBlockView> {
     _save();
   }
 
+  /// 칸 구성이 바뀐 뒤 포커스 목록을 칸에 맞춤
+  void _syncFocus() {
+    _cellFocus = [
+      for (final row in _cells) [for (final cell in row) cell.focusNode!],
+    ];
+  }
+
   void _insertRow(int at) {
     setState(() {
-      _cells.insert(at, [
-        for (var c = 0; c < _columns; c++) TextEditingController(),
-      ]);
+      _cells.insert(at, [for (var c = 0; c < _columns; c++) _newCell()]);
+      _syncFocus();
       _heights?.insert(at, _minRowHeight);
     });
     _save();
@@ -221,8 +363,9 @@ class _TableBlockViewState extends State<TableBlockView> {
   void _insertColumn(int at) {
     setState(() {
       for (final row in _cells) {
-        row.insert(at, TextEditingController());
+        row.insert(at, _newCell());
       }
+      _syncFocus();
       _headerKeys.insert(at, GlobalKey());
       final widths = _widths;
       if (widths != null) {
@@ -236,9 +379,8 @@ class _TableBlockViewState extends State<TableBlockView> {
   void _deleteRow(int index) {
     if (_cells.length <= 1) return widget.onDelete();
     setState(() {
-      for (final cell in _cells.removeAt(index)) {
-        cell.dispose();
-      }
+      _cells.removeAt(index).forEach(_disposeCell);
+      _syncFocus();
       _heights?.removeAt(index);
     });
     _save();
@@ -248,8 +390,9 @@ class _TableBlockViewState extends State<TableBlockView> {
     if (_columns <= 1) return widget.onDelete();
     setState(() {
       for (final row in _cells) {
-        row.removeAt(index).dispose();
+        _disposeCell(row.removeAt(index));
       }
+      _syncFocus();
       _headerKeys.removeAt(index);
       _widths?.removeAt(index);
     });
@@ -355,7 +498,9 @@ class _TableBlockViewState extends State<TableBlockView> {
     return Container(
       color: header ? context.surfaceSoft : null,
       child: TextField(
+        key: ObjectKey(_cells[row][col]),
         controller: _cells[row][col],
+        focusNode: _cellFocus[row][col],
         maxLines: null,
         style: TextStyle(
           fontSize: 14,
@@ -554,4 +699,34 @@ List<List<String>> tableRowsOf(EditorBlock block) {
     }
   }
   return List.generate(3, (_) => List.filled(3, ''));
+}
+
+/// 칸마다 글자 서식(delta). 서식이 없거나, 옛 버전이 글자만 고쳐
+/// 'rows'와 맞지 않으면 그 칸은 서식 없이 'rows'의 글자를 씀.
+List<List<List<Map<String, Object?>>>> tableCellDeltasOf(EditorBlock block) {
+  final rows = tableRowsOf(block);
+  final saved = block.rawData['cell_deltas'];
+  List<Map<String, Object?>> deltaOf(int r, int c, String text) {
+    if (saved is List && r < saved.length) {
+      final row = saved[r];
+      if (row is List && c < row.length && row[c] is List) {
+        final ops = [
+          for (final op in row[c] as List)
+            if (op is Map) Map<String, Object?>.from(op),
+        ];
+        final plain = ops.map((op) => op['insert']).whereType<String>().join();
+        if (plain == text) return ops;
+      }
+    }
+    return text.isEmpty
+        ? const []
+        : [
+            {'insert': text},
+          ];
+  }
+
+  return [
+    for (var r = 0; r < rows.length; r++)
+      [for (var c = 0; c < rows[r].length; c++) deltaOf(r, c, rows[r][c])],
+  ];
 }

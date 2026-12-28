@@ -92,6 +92,48 @@ class BlockEditorController extends ChangeNotifier {
       ? _activeObject
       : null;
 
+  StyledTextController? _activeCell;
+  EditorBlock? _activeCellTable;
+
+  /// 커서가 있는 표 칸 (툴바 서식·Ctrl+B 등이 이 칸에 적용됨).
+  /// 표 밖 줄에 커서가 가면 해제.
+  StyledTextController? get activeCell =>
+      _activeCell != null && identical(activeObject, _activeCellTable)
+      ? _activeCell
+      : null;
+
+  void _onCellChanged() => _format.notify();
+
+  /// 표 칸에 커서가 들어가거나(칸) 나감(null)
+  void setActiveCell(EditorBlock table, StyledTextController? cell) {
+    if (identical(_activeCell, cell)) return;
+    _activeCell?.removeListener(_onCellChanged);
+    _activeCell = cell;
+    _activeCellTable = cell == null ? null : table;
+    cell?.addListener(_onCellChanged);
+    _format.notify();
+  }
+
+  /// 표 칸 입력창을 없애기 전에 호출 (기억해 둔 칸이면 놓음)
+  void releaseCell(StyledTextController cell) {
+    if (!identical(_activeCell, cell)) return;
+    cell.removeListener(_onCellChanged);
+    _activeCell = null;
+    _activeCellTable = null;
+  }
+
+  /// 칸 서식을 바꾼 뒤: 표 저장, 툴바 갱신, 칸에 다시 커서
+  void _cellEdited(StyledTextController cell) {
+    cell.onEdited?.call();
+    _format.notify();
+    final focus = cell.focusNode;
+    if (focus == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (focus.context != null) focus.requestFocus();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   EditorBlock _register(EditorBlock block) {
     block.controller.onEdited = textChanged;
     block.focusNode.onKeyEvent = (_, event) =>
@@ -140,6 +182,8 @@ class BlockEditorController extends ChangeNotifier {
       }
       return value;
     }
+    final cell = activeCell;
+    if (cell != null) return cell.markAtSelection(key);
     return activeBlock?.controller.markAtSelection(key);
   }
 
@@ -147,6 +191,7 @@ class BlockEditorController extends ChangeNotifier {
 
   /// 커서가 있는 줄(여러 줄 선택이면 선택한 줄 전부)이 그 종류인지
   bool isBlockTypeActive(String type, {int? level}) {
+    if (_selection == null && activeCell != null) return false;
     final targets = _selection != null
         ? [
             for (final (block, _, _) in selectedParts)
@@ -279,6 +324,11 @@ class BlockEditorController extends ChangeNotifier {
 
   void toggleMark(String key) {
     if (_selection != null) return _toggleMarkInSelection(key, true);
+    final cell = activeCell;
+    if (cell != null) {
+      cell.toggleMark(key);
+      return _cellEdited(cell);
+    }
     final block = activeBlock;
     if (block == null) return;
     block.controller.toggleMark(key);
@@ -290,6 +340,11 @@ class BlockEditorController extends ChangeNotifier {
   void toggleColor(String key, Color color) {
     if (_selection != null) {
       return _toggleMarkInSelection(key, colorToHex(color));
+    }
+    final cell = activeCell;
+    if (cell != null) {
+      cell.toggleMarkValue(key, colorToHex(color));
+      return _cellEdited(cell);
     }
     final block = activeBlock;
     if (block == null) return;
@@ -316,15 +371,26 @@ class BlockEditorController extends ChangeNotifier {
   }
 
   void setAlign(String align) {
+    if (_selection == null && activeCell != null) return; // 표 칸은 줄 정렬이 없음
     final block = activeBlock;
-    if (block == null) return;
-    block.data['align'] = align;
+    // 여러 줄 선택이면 선택한 줄 전부 (섹션 제목 제외)
+    final targets = _selection != null
+        ? [
+            for (final (b, _, _) in selectedParts)
+              if (b.isText && !b.isSection) b,
+          ]
+        : [?block];
+    if (targets.isEmpty) return;
+    for (final target in targets) {
+      target.data['align'] = align;
+    }
     contentChanged();
-    refocus(block);
+    if (block != null) refocus(block);
   }
 
   /// 블록 종류 전환. 이미 그 종류면 일반 문단으로.
   void toggleBlockType(String type, {int? level}) {
+    if (_selection == null && activeCell != null) return; // 표 칸은 글자 서식만
     final active = activeBlock;
     // 여러 줄 선택이면 선택한 줄 전부 (섹션 제외)
     final targets = _selection != null
@@ -484,24 +550,46 @@ class BlockEditorController extends ChangeNotifier {
   void moveBlock(EditorBlock block, int direction) {
     final start = blocks.indexOf(block);
     if (start < 0) return;
-    final end = subtreeEnd(start);
+    if (_moveRange(start, subtreeEnd(start), direction)) refocus(block);
+  }
+
+  /// 여러 줄 선택: 선택한 줄(과 하위 줄)을 한 덩어리로 위/아래 형제 자리로 옮김.
+  /// 선택은 그대로 유지. 선택 안에 첫 줄보다 바깥 단계의 줄이 섞여 있으면
+  /// 덩어리로 옮길 수 없어 그대로 둠.
+  void moveSelectedBlocks(int direction) {
+    final r = selectedRange;
+    if (r == null) return;
+    final depth = blocks[r.si].depth;
+    final end = subtreeEnd(r.ei);
+    for (var i = r.si; i < end; i++) {
+      if (blocks[i].depth < depth) return;
+    }
+    if (!_moveRange(r.si, end, direction)) return;
+    applySelectionHighlights();
+    final focused = activeBlock;
+    if (focused != null) refocus(focused);
+  }
+
+  /// [start, end) 블록을 같은 단계의 이웃 블록(과 그 하위) 너머로 옮김. 옮겼으면 true.
+  bool _moveRange(int start, int end, int direction) {
+    final depth = blocks[start].depth;
     final moving = blocks.sublist(start, end);
     if (direction < 0) {
       var previous = start - 1;
-      while (previous >= 0 && blocks[previous].depth > block.depth) {
+      while (previous >= 0 && blocks[previous].depth > depth) {
         previous--;
       }
-      if (previous < 0 || blocks[previous].depth != block.depth) return;
+      if (previous < 0 || blocks[previous].depth != depth) return false;
       blocks.removeRange(start, end);
       blocks.insertAll(previous, moving);
     } else {
-      if (end >= blocks.length || blocks[end].depth != block.depth) return;
+      if (end >= blocks.length || blocks[end].depth != depth) return false;
       final nextEnd = subtreeEnd(end);
       blocks.removeRange(start, end);
       blocks.insertAll(nextEnd - moving.length, moving);
     }
     contentChanged();
-    refocus(block);
+    return true;
   }
 
   static const maxIndentDepth = 10;

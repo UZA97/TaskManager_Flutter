@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'core/config/app_config.dart';
+import 'core/database/pending_saves.dart';
 import 'core/widgets/kept_panels.dart';
 import 'package:flutter/services.dart';
 import 'core/auth/google_account_provider.dart';
@@ -212,6 +213,8 @@ class _MainShellState extends ConsumerState<MainShell> with WindowListener {
   /// 종료: 트레이 아이콘을 먼저 치워 바로 꺼진 것처럼 보이게 함
   /// (창은 네이티브 쪽에서 엔진 정리 전에 숨김)
   Future<void> _quitApp() async {
+    // 저장을 기다리던 메모 입력이 있으면 끄기 전에 저장
+    await PendingSaves.flushAll();
     await _trayService.destroy();
     await windowManager.destroy();
   }

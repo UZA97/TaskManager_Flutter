@@ -113,4 +113,104 @@ void main() {
     expect(find.text('작업일지'), findsNothing);
     expect(c.read(selectedFolderProvider), isNull);
   });
+
+  testWidgets('즐겨찾기에서 메모를 열면 트리에서 위치를 펼쳐 보여줌 (이미 펼친 폴더는 그대로)', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final folders = FolderRepository(db);
+    final notes = NoteRepository(db);
+    final outer = await folders.createFolder(name: '바깥 폴더');
+    final sub = await folders.createFolder(name: '안쪽 폴더', parentId: outer.id);
+    final other = await folders.createFolder(name: '다른 폴더');
+    Future<void> favNote(String title, int folderId, double order) async {
+      final n = await notes.createNote(folderId: folderId, sortOrder: 0);
+      await (db.update(db.noteTable)..where((t) => t.id.equals(n.id!))).write(
+        NoteTableCompanion(title: Value(title)),
+      );
+      await notes.toggleFavorite(n.id!, true, order);
+    }
+
+    await favNote('깊은 메모', sub.id!, 1);
+    await favNote('다른 메모', other.id!, 2);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: const MaterialApp(home: Scaffold(body: MemoListView())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 처음엔 즐겨찾기에만 보임 (트리는 접혀 있음)
+    expect(find.text('깊은 메모'), findsOneWidget);
+    expect(find.text('안쪽 폴더'), findsNothing);
+
+    // 즐겨찾기에서 누르면 조상 폴더가 모두 펼쳐져 트리에도 보임
+    await tester.tap(find.text('깊은 메모'));
+    await tester.pumpAndSettle();
+    expect(find.text('안쪽 폴더'), findsOneWidget);
+    expect(find.text('깊은 메모'), findsNWidgets(2));
+
+    // 다른 즐겨찾기 메모를 눌러도 앞서 펼친 폴더는 그대로
+    await tester.tap(find.text('다른 메모'));
+    await tester.pumpAndSettle();
+    expect(find.text('다른 메모'), findsNWidgets(2));
+    expect(find.text('깊은 메모'), findsNWidgets(2));
+
+    // 펼치기 요청은 한 번만: 바깥 폴더를 접었다 다시 열면 안쪽 폴더는 접힌 채
+    await tester.tap(find.text('바깥 폴더'));
+    await tester.pumpAndSettle();
+    expect(find.text('안쪽 폴더'), findsNothing);
+    await tester.tap(find.text('바깥 폴더'));
+    await tester.pumpAndSettle();
+    expect(find.text('안쪽 폴더'), findsOneWidget);
+    expect(find.text('깊은 메모'), findsOneWidget);
+  });
+
+  testWidgets('즐겨찾기에서 연 메모가 트리 아래쪽 멀리 있으면 그 줄까지 스크롤', (tester) async {
+    tester.view.physicalSize = const Size(400, 500);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final folders = FolderRepository(db);
+    final notes = NoteRepository(db);
+    // 루트 메모 80개 뒤에 폴더 (트리 맨 아래)
+    for (var i = 0; i < 80; i++) {
+      await notes.createNote(sortOrder: i.toDouble());
+    }
+    final last = await folders.createFolder(name: '맨 아래 폴더');
+    await (db.update(db.folderTable)..where((t) => t.id.equals(last.id!)))
+        .write(const FolderTableCompanion(sortOrder: Value(1000)));
+    final n = await notes.createNote(folderId: last.id, sortOrder: 0);
+    await (db.update(db.noteTable)..where((t) => t.id.equals(n.id!))).write(
+      const NoteTableCompanion(title: Value('멀리 있는 메모')),
+    );
+    await notes.toggleFavorite(n.id!, true, 1);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: const MaterialApp(home: Scaffold(body: MemoListView())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('맨 아래 폴더'), findsNothing); // 화면 밖이라 아직 안 만들어짐
+
+    await tester.tap(find.text('멀리 있는 메모'));
+    await tester.pumpAndSettle();
+    final row = find.text('멀리 있는 메모');
+    expect(row, findsOneWidget);
+    // 트리 줄이 화면 안에 (즐겨찾기 줄은 위로 밀려남)
+    expect(find.text('맨 아래 폴더'), findsOneWidget);
+    final rect = tester.getRect(row);
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.bottom, lessThanOrEqualTo(500));
+  });
 }

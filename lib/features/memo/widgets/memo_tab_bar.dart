@@ -133,6 +133,8 @@ class _TabItemState extends State<_TabItem> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        // 마우스 휠(가운데 버튼) 클릭으로 탭 닫기 (브라우저와 같은 동작)
+        onTertiaryTapUp: (_) => widget.onClose(),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
           constraints: const BoxConstraints(minWidth: 80, maxWidth: 180),

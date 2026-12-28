@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
+import '../database/pending_saves.dart';
+
 // GitHub 릴리즈 정보를 기반으로 자동 업데이트를 확인하는 서비스 클래스
 class UpdateService {
   static const _owner = 'UZA97';
@@ -276,6 +278,9 @@ class UpdateService {
     // 기본 설치 폴더에만 깔려서, 바로가기로 다시 열면 예전 버전이 뜨는 문제 방지
     final exeDir = p.dirname(Platform.resolvedExecutable);
     final devBuild = exeDir.toLowerCase().contains(r'\build\windows\');
+
+    // 저장을 기다리던 메모 입력이 있으면 설치 전에 저장
+    await PendingSaves.flushAll();
 
     try {
       await Process.start(installer.path, [

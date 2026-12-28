@@ -1,4 +1,5 @@
 import 'package:taskmanager/core/theme/app_colors.dart';
+import 'package:taskmanager/core/database/pending_saves.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -189,6 +190,8 @@ class _AdvancedSettingsState extends ConsumerState<_AdvancedSettings> {
         return;
       }
       final service = GoogleDriveSyncService(accessToken: accessToken);
+      // 저장을 기다리던 메모 입력도 이번 업로드에 포함
+      await PendingSaves.flushAll();
       await service.upload(
         db,
         onStatus: (s) => _safeSetState(() => _statusMessage = s),

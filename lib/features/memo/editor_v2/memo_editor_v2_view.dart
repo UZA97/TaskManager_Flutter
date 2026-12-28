@@ -10,6 +10,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/database/pending_saves.dart';
 import '../../../core/providers/navigation_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../calendar/data/event_repository.dart';
@@ -39,11 +40,15 @@ import 'note_dates.dart';
 import 'find_bar.dart';
 import 'outline_panel.dart';
 import 'styled_text_controller.dart';
+import 'table_size_picker.dart';
 import 'todo_due.dart';
 
 /// 새 에디터를 쓰는 메모 화면. 화면 구성(탭·제목·토글·태그·하단 툴바)은 기존과 같음.
 class MemoEditorV2View extends ConsumerStatefulWidget {
   const MemoEditorV2View({super.key});
+
+  /// 입력을 멈춘 뒤 저장까지 기다리는 시간
+  static const saveDelay = Duration(seconds: 5);
 
   @override
   ConsumerState<MemoEditorV2View> createState() => _MemoEditorV2ViewState();
@@ -91,10 +96,13 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
   void initState() {
     super.initState();
     _noteList = ref.read(noteListProvider.notifier);
+    // 앱 종료·드라이브 업로드 직전에 5초를 기다리지 않고 바로 저장
+    PendingSaves.register(_flushSave);
   }
 
   @override
   void dispose() {
+    PendingSaves.unregister(_flushSave);
     // 닫히기 전 마지막 입력 저장 (에디터를 정리하기 전에 내용을 꺼냄)
     _flushSave();
     _editor?.dispose();
@@ -174,7 +182,8 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
     _pendingNote = note;
     _pendingEditor = current;
     _saveStatus.value = _SaveStatus.saving;
-    _saveTimer = Timer(const Duration(milliseconds: 500), _flushSave);
+    // 입력을 멈추고 5초 뒤에 저장 (그 전에 메모를 바꾸거나 앱을 닫으면 바로 저장)
+    _saveTimer = Timer(MemoEditorV2View.saveDelay, _flushSave);
   }
 
   /// 대기 중인 저장을 바로 실행 (메모 전환·화면 닫힘 전에 마지막 입력을 남김).
@@ -1081,15 +1090,7 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
                     .read(noteListProvider.notifier)
                     .togglePin(note.id!, !note.isPinned),
               ),
-              _buildToggleButton(
-                icon: Icons.priority_high,
-                activeColor: Colors.orange,
-                isActive: note.isImportant,
-                tooltip: note.isImportant ? '중요 해제' : '중요',
-                onTap: () => ref
-                    .read(noteListProvider.notifier)
-                    .toggleImportant(note.id!, !note.isImportant),
-              ),
+              // '중요' 표시는 쓰지 않아 숨김 (DB 값은 남겨 둠 — 옛 버전과 호환)
               _toolbarButton(
                 Icons.search,
                 '찾기/바꾸기 [Ctrl+F]',
@@ -1283,6 +1284,24 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
                         '구분선 [Ctrl+Shift+H]',
                         () => editor.insertBlocks([EditorBlock.divider()]),
                       ),
+                      Builder(
+                        builder: (buttonContext) => _toolbarButton(
+                          Icons.table_chart_outlined,
+                          '표',
+                          () async {
+                            final size = await showTableSizePicker(
+                              buttonContext,
+                            );
+                            if (size == null) return;
+                            editor.insertBlocks([
+                              EditorBlock.table(
+                                rows: size.$1,
+                                columns: size.$2,
+                              ),
+                            ]);
+                          },
+                        ),
+                      ),
                       _toolbarButton(
                         Icons.code,
                         '코드 블록 [Ctrl+Shift+C]',
@@ -1379,13 +1398,7 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
       noteListProvider.select((s) {
         final n = s.value?.where((n) => n.id == selectedId).firstOrNull;
         if (n == null) return null;
-        return (
-          n.isFavorite,
-          n.isPinned,
-          n.isImportant,
-          n.updatedAt,
-          n.tags.join('\n'),
-        );
+        return (n.isFavorite, n.isPinned, n.updatedAt, n.tags.join('\n'));
       }),
     );
     final notes = ref.read(noteListProvider).value ?? const <Note>[];
@@ -1430,7 +1443,7 @@ class _MemoEditorV2ViewState extends ConsumerState<MemoEditorV2View> {
         orElse: () => selectedNote,
       );
       if (freshNote.id != _currentNote?.id) {
-        // 이전 메모의 저장 대기분을 바로 저장 (500ms 안에 전환해도 잃지 않게)
+        // 이전 메모의 저장 대기분을 바로 저장 (5초 안에 전환해도 잃지 않게)
         _flushSave();
         _currentNote = freshNote;
         WidgetsBinding.instance.addPostFrameCallback((_) async {

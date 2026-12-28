@@ -410,6 +410,17 @@ class StyledTextController extends TextEditingController {
     }
     bool inDate(int i) => dateFlags?[i] ?? false;
     final dateColor = context.accent;
+    // 선택 표시는 글자 뒤에 그려져 배경색(형광펜·코드) 글자에서는 가려짐
+    // → 선택된 글자의 배경색 위에 선택 색을 겹쳐 칠함.
+    // 다른 줄로 옮겨 가도 이 줄의 선택 값은 남으므로, 기본 선택 표시처럼
+    // 포커스가 있을 때만 칠함 (포커스가 바뀌면 입력창이 다시 그려짐)
+    final sel = selection;
+    final hasSel =
+        sel.isValid && !sel.isCollapsed && (focusNode?.hasFocus ?? false);
+    bool inSel(int i) => hasSel && i >= sel.start && i < sel.end;
+    final selColor =
+        TextSelectionTheme.of(context).selectionColor ??
+        Theme.of(context).colorScheme.primary.withValues(alpha: 0.4);
 
     final children = <InlineSpan>[];
     var i = 0;
@@ -425,13 +436,25 @@ class StyledTextController extends TextEditingController {
           mapEquals(_marks[j], _marks[i]) &&
           inComposing(j) == inComposing(i) &&
           overlayAt(j) == overlayAt(i) &&
-          inDate(j) == inDate(i)) {
+          inDate(j) == inDate(i) &&
+          inSel(j) == inSel(i)) {
         j++;
       }
       var spanStyle = _styleFor(_marks[i], inComposing(i));
       final overlay = overlayAt(i);
       if (overlay != null) {
         spanStyle = spanStyle.copyWith(backgroundColor: overlay);
+      } else if (inSel(i)) {
+        final bg = spanStyle.backgroundColor;
+        if (bg != null) {
+          spanStyle = spanStyle.copyWith(
+            // 밝은 형광펜 위에서도 보이게 선택 색을 조금 진하게
+            backgroundColor: Color.alphaBlend(
+              selColor.withValues(alpha: max(selColor.a, 0.6)),
+              bg,
+            ),
+          );
+        }
       }
       final isDate = inDate(i);
       if (isDate) {

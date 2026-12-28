@@ -153,6 +153,47 @@ final noteHighlightProvider = NotifierProvider<NoteHighlightNotifier, bool>(
   NoteHighlightNotifier.new,
 );
 
+/// 트리에서 위치를 보여 달라는 메모 (즐겨찾기에서 메모를 열 때).
+/// [folderIds]: 펼칠 조상 폴더, [noteId]: 펼친 뒤 화면에 보이게 스크롤할 메모.
+typedef TreeReveal = ({int? noteId, Set<int> folderIds});
+
+/// 폴더 노드는 펼치기만 하고 접지 않음 → 다른 메모를 눌러도 펼친 채로 남음.
+/// 펼친 뒤에는 비움 (나중에 폴더를 접었다 열 때 하위 폴더가 다시 펼쳐지지 않게)
+class FolderRevealNotifier extends Notifier<TreeReveal> {
+  static const TreeReveal none = (noteId: null, folderIds: <int>{});
+
+  @override
+  TreeReveal build() => none;
+
+  /// [note]가 든 폴더와 그 조상 폴더를 모두 펼치고 그 메모로 스크롤
+  void revealNote(Note note) {
+    final byId = {
+      for (final f in ref.read(folderListProvider).value ?? const <Folder>[])
+        f.id: f,
+    };
+    final ids = <int>{};
+    int? id = note.folderId;
+    while (id != null && ids.add(id)) {
+      id = byId[id]?.parentId;
+    }
+    state = (noteId: note.id, folderIds: ids);
+  }
+
+  /// 아직 스크롤해 보여 주지 못한 메모 (트리에 그 줄이 만들어지면 그 줄이 처리)
+  int? get pendingNoteId => state.noteId;
+
+  /// 스크롤까지 끝났거나 포기함 (펼치기 요청도 함께 비움 —
+  /// 나중에 폴더를 접었다 열 때 하위 폴더가 다시 펼쳐지지 않게)
+  void clear() {
+    if (state.noteId != null || state.folderIds.isNotEmpty) state = none;
+  }
+}
+
+final folderRevealProvider =
+    NotifierProvider<FolderRevealNotifier, TreeReveal>(
+      FolderRevealNotifier.new,
+    );
+
 final selectedFolderProvider =
     NotifierProvider<SelectedFolderNotifier, Folder?>(
       SelectedFolderNotifier.new,

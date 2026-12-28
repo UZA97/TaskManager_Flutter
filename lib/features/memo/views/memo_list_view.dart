@@ -566,7 +566,8 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
   @override
   void initState() {
     super.initState();
-    if (widget.forceExpanded) {
+    if (widget.forceExpanded ||
+        ref.read(folderRevealProvider).folderIds.contains(widget.folder.id)) {
       _isExpanded = true;
     }
   }
@@ -583,6 +584,12 @@ class _FolderNodeState extends ConsumerState<_FolderNode> {
 
   @override
   Widget build(BuildContext context) {
+    // 즐겨찾기에서 이 폴더 안의 메모를 열면 펼침 (접지는 않음)
+    ref.listen(folderRevealProvider, (_, reveal) {
+      if (!_isExpanded && reveal.folderIds.contains(widget.folder.id)) {
+        setState(() => _isExpanded = true);
+      }
+    });
     final childFolders = widget.index.childFolders(widget.folder.id);
     final childNotes = widget.index.childNotes(widget.folder.id);
     // 선택 폴더가 바뀌어도 이 폴더의 선택 여부가 같으면 다시 그리지 않음
@@ -963,6 +970,19 @@ class _NoteNode extends ConsumerWidget {
     final isSelected =
         ref.watch(selectedNoteProvider.select((n) => n?.id == note.id)) &&
         ref.watch(noteHighlightProvider);
+    // 즐겨찾기에서 이 메모를 열었으면 이 줄이 보이게 스크롤 (이미 보이면 그대로)
+    if (ref.watch(folderRevealProvider.select((r) => r.noteId == note.id))) {
+      final reveal = ref.read(folderRevealProvider.notifier);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (reveal.pendingNoteId != note.id) return;
+        reveal.clear();
+        if (!context.mounted) return;
+        context.findRenderObject()?.showOnScreen(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      });
+    }
 
     final noteRow = GestureDetector(
       onTap: () {
@@ -997,8 +1017,6 @@ class _NoteNode extends ConsumerWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (note.isImportant)
-              const Icon(Icons.priority_high, size: 12, color: Colors.orange),
             if (note.isPinned)
               Icon(Icons.push_pin, size: 12, color: context.accent),
             if (note.isFavorite)
@@ -1094,20 +1112,6 @@ class _NoteNode extends ConsumerWidget {
             ],
           ),
         ),
-        PopupMenuItem(
-          value: 'important',
-          child: Row(
-            children: [
-              Icon(
-                note.isImportant ? Icons.priority_high : Icons.outlined_flag,
-                size: 16,
-                color: note.isImportant ? Colors.orange : null,
-              ),
-              const SizedBox(width: 8),
-              Text(note.isImportant ? '중요 해제' : '중요 표시'),
-            ],
-          ),
-        ),
         const PopupMenuItem(value: 'delete', child: Text('삭제')),
         const PopupMenuItem(value: 'duplicate', child: Text('복제')),
       ],
@@ -1141,11 +1145,6 @@ class _NoteNode extends ConsumerWidget {
         break;
       case 'pin':
         ref.read(noteListProvider.notifier).togglePin(note.id!, !note.isPinned);
-        break;
-      case 'important':
-        ref
-            .read(noteListProvider.notifier)
-            .toggleImportant(note.id!, !note.isImportant);
         break;
     }
   }
@@ -1636,6 +1635,44 @@ class _FavoriteItem extends ConsumerWidget {
   }
 }
 
+/// 즐겨찾기에서 연 메모의 트리 줄이 보이게 스크롤.
+/// 트리 목록은 화면 근처 줄만 만들므로, 그 줄이 아직 없으면 위에서부터
+/// 한 화면씩 내려 보며 만들어지기를 기다림. 줄이 만들어지면 그 줄이
+/// 스스로 보이게 하고 요청을 비움 ([_NoteNode] 참고).
+Future<void> _scrollToRevealed(
+  FolderRevealNotifier reveal,
+  int noteId,
+  ScrollableState? scrollable,
+) async {
+  // 펼치기 요청은 스크롤이 끝날 때까지 둠 (스크롤하며 새로 만들어지는 폴더도 펼치게)
+  await WidgetsBinding.instance.endOfFrame;
+  final position = scrollable?.position;
+  if (position == null || !position.hasContentDimensions) {
+    reveal.clear();
+    return;
+  }
+  var fromTop = false;
+  for (var i = 0; i < 100; i++) {
+    if (reveal.pendingNoteId != noteId) return; // 줄이 처리함 (또는 다른 요청)
+    if (!fromTop) {
+      fromTop = true;
+      if (position.pixels <= position.minScrollExtent) continue;
+      position.jumpTo(position.minScrollExtent);
+    } else if (position.pixels >= position.maxScrollExtent) {
+      break; // 끝까지 봤는데 없음
+    } else {
+      position.jumpTo(
+        (position.pixels + position.viewportDimension * 0.8).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+    }
+    await WidgetsBinding.instance.endOfFrame;
+  }
+  if (reveal.pendingNoteId == noteId) reveal.clear();
+}
+
 class _FavoriteNoteItem extends ConsumerWidget {
   final Note note;
 
@@ -1650,6 +1687,11 @@ class _FavoriteNoteItem extends ConsumerWidget {
       onTap: () {
         _TreeFocus.request(context);
         ref.read(selectedNoteProvider.notifier).select(note);
+        // 아래 트리에서 이 메모가 있는 폴더들을 펼쳐 위치를 보여줌
+        // (이미 펼친 폴더는 그대로 — 다른 메모를 눌러도 접지 않음)
+        final reveal = ref.read(folderRevealProvider.notifier);
+        reveal.revealNote(note);
+        _scrollToRevealed(reveal, note.id!, Scrollable.maybeOf(context));
       },
       onSecondaryTapUp: (details) =>
           _showContextMenu(context, ref, details.globalPosition),

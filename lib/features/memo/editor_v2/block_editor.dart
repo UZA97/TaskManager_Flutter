@@ -1213,6 +1213,24 @@ class _BlockEditorState extends State<BlockEditor> {
       return KeyEventResult.handled;
     }
 
+    // Alt+↑/↓: 선택한 줄 전부를 함께 옮김
+    if (keyboard.isAltPressed && !ctrl) {
+      if (key == LogicalKeyboardKey.arrowUp) {
+        return done(() => _c.moveSelectedBlocks(-1));
+      }
+      if (key == LogicalKeyboardKey.arrowDown) {
+        return done(() => _c.moveSelectedBlocks(1));
+      }
+      return null; // Alt+숫자 글자색 등은 선택 전체에 적용 (아래 공통 처리)
+    }
+    if (ctrl && shift) {
+      // Ctrl+Shift+X(취소선)·C(코드 블록) 등은 Ctrl+X·C와 다른 기능이므로
+      // 잘라내기·복사로 처리하지 않음. 구분선·코드 블록은 선택을 풀고 넣음.
+      if (key == LogicalKeyboardKey.keyH || key == LogicalKeyboardKey.keyC) {
+        _c.clearSelection();
+      }
+      return null;
+    }
     if (ctrl) {
       return switch (key) {
         LogicalKeyboardKey.keyC => done(_c.copySelection),
@@ -1296,9 +1314,7 @@ class _BlockEditorState extends State<BlockEditor> {
         LogicalKeyboardKey.end when ctrl => done(
           () => _selectToEdge(block, start: false),
         ),
-        LogicalKeyboardKey.pageUp => done(
-          () => _page(block, -1, select: true),
-        ),
+        LogicalKeyboardKey.pageUp => done(() => _page(block, -1, select: true)),
         LogicalKeyboardKey.pageDown => done(
           () => _page(block, 1, select: true),
         ),
@@ -1832,8 +1848,10 @@ class _BlockEditorState extends State<BlockEditor> {
       ),
       localTableType => TableBlockView(
         block: block,
+        editor: _c,
         onChanged: _c.textChanged,
         onDelete: delete,
+        onExit: (direction) => _moveTo(block, direction, toEnd: direction < 0),
       ),
       _ => Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
